@@ -253,3 +253,80 @@ test('mixed-case proxy name: HTTP_PROXY is restored and Http_Proxy is kept (real
   }
   assert.doesNotMatch(result.stdout, /127\.0\.0\.1:1234|test-token-1/);
 });
+
+describe('SNYK_INTERNAL_KEEP_SNYK_ENV gate', () => {
+  const GATE = 'SNYK_INTERNAL_KEEP_SNYK_ENV';
+  const env = { PATH: '/usr/bin', SNYK_TOKEN: 't', snyk_oauth_token: 'o', HTTP_PROXY: 'internal', OPENSSL_CONF: 'internal' };
+  const rows = [
+    { name: 'keeps SNYK_* when the gate is "1"', systemEnv: { [GATE]: '1' }, expected: env },
+    { name: 'removes SNYK_* when the gate is unset', systemEnv: {}, expected: { PATH: '/usr/bin', HTTP_PROXY: 'internal', OPENSSL_CONF: 'internal' } },
+    { name: 'removes SNYK_* when the gate is "0"', systemEnv: { [GATE]: '0' }, expected: { PATH: '/usr/bin', HTTP_PROXY: 'internal', OPENSSL_CONF: 'internal' } },
+    { name: 'removes SNYK_* when the gate is "true"', systemEnv: { [GATE]: 'true' }, expected: { PATH: '/usr/bin', HTTP_PROXY: 'internal', OPENSSL_CONF: 'internal' } },
+    { name: 'removes SNYK_* when the gate is " 1"', systemEnv: { [GATE]: ' 1' }, expected: { PATH: '/usr/bin', HTTP_PROXY: 'internal', OPENSSL_CONF: 'internal' } },
+    { name: 'removes SNYK_* when the gate is ""', systemEnv: { [GATE]: '' }, expected: { PATH: '/usr/bin', HTTP_PROXY: 'internal', OPENSSL_CONF: 'internal' } },
+    { name: 'ignores a lowercase gate name', systemEnv: { snyk_internal_keep_snyk_env: '1' }, expected: { PATH: '/usr/bin', HTTP_PROXY: 'internal', OPENSSL_CONF: 'internal' } },
+    { name: 'ignores a gate that is only in env, not in systemEnv', env: { ...env, [GATE]: '1' }, systemEnv: {},
+      expected: { PATH: '/usr/bin', HTTP_PROXY: 'internal', OPENSSL_CONF: 'internal' } },
+    { name: 'removeSnykVars: false keeps SNYK_* with the gate off', systemEnv: {}, options: { removeSnykVars: false }, expected: env },
+    { name: 'removeSnykVars: false keeps SNYK_* with the gate on', systemEnv: { [GATE]: '1' }, options: { removeSnykVars: false }, expected: env },
+  ];
+
+  for (const row of rows) {
+    test(row.name, () => {
+      assert.deepEqual(cleanSnykEnv(row.env || env, row.systemEnv, row.options), row.expected);
+    });
+  }
+
+  for (const gate of ['1', undefined]) {
+    const systemEnv = {
+      SNYK_SYSTEM_HTTP_PROXY: 'corp', SNYK_SYSTEM_HTTPS_PROXY: '', SNYK_SYSTEM_OPENSSL_CONF: '/corp.cnf',
+      ...(gate && { [GATE]: gate }),
+    };
+    const input = { HTTP_PROXY: 'internal', HTTPS_PROXY: 'internal', OPENSSL_CONF: 'internal', SNYK_TOKEN: 't', ...systemEnv };
+    const restored = { HTTP_PROXY: 'corp', HTTPS_PROXY: '', http_proxy: 'corp', https_proxy: '', OPENSSL_CONF: '/corp.cnf' };
+
+    test(`restores proxy and OpenSSL settings, losing and duplicating nothing, with the gate ${gate ? 'on' : 'off'}`, () => {
+      const result = cleanSnykEnv(input, systemEnv, { restoreProxy: { lowercase: true }, restoreOpenSSLConf: true });
+      const expected = gate ? { ...input, ...restored } : restored;
+      assert.deepEqual(result, expected);
+    });
+
+    test(`removeIfEmpty drops an empty saved proxy with the gate ${gate ? 'on' : 'off'}`, () => {
+      const result = cleanSnykEnv(input, systemEnv, { restoreProxy: { removeIfEmpty: true } });
+      assert.equal(result.HTTP_PROXY, 'corp');
+      assert.equal('HTTPS_PROXY' in result, false);
+      assert.equal('SNYK_TOKEN' in result, Boolean(gate));
+    });
+  }
+
+  for (const gate of ['1', undefined]) {
+    test(`child process environment with the gate ${gate ? 'on' : 'off'} (real spawn)`, () => {
+      const base = envWithoutProxyOrSnykVars();
+      Object.assign(base, {
+        HTTP_PROXY: 'http://127.0.0.1:1234',
+        SNYK_SYSTEM_HTTP_PROXY: 'http://user-proxy:3128',
+        SNYK_TOKEN: 'test-token-1',
+        snyk_oauth_token: 'test-oauth-1',
+      });
+      if (gate) {
+        base[GATE] = gate;
+      }
+
+      const childEnv = cleanSnykEnv(base, base, { restoreProxy: true });
+      const script = 'process.stdout.write(JSON.stringify(process.env))';
+      const result = spawnSync(process.execPath, ['-e', script], { env: childEnv, encoding: 'utf8', timeout: 30000 });
+
+      assert.equal(result.status, 0, result.stderr || String(result.error));
+      const childVars = JSON.parse(result.stdout);
+      assert.equal(childVars.HTTP_PROXY, 'http://user-proxy:3128');
+      if (gate) {
+        assert.equal(childVars.SNYK_TOKEN, 'test-token-1');
+        assert.equal(childVars.snyk_oauth_token, 'test-oauth-1');
+      } else {
+        for (const key of Object.keys(childVars)) {
+          assert.doesNotMatch(key, /^SNYK_/i);
+        }
+      }
+    });
+  }
+});

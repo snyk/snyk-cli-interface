@@ -26,6 +26,10 @@ export interface SnykEnvOptions {
 
 const SNYK_VAR_PATTERN = /^SNYK_/i;
 
+// Temporary opt-out so one Snyk CLI release can keep passing SNYK_* to child processes.
+// Unset, every other consumer keeps the secure default.
+const KEEP_SNYK_ENV = 'SNYK_INTERNAL_KEEP_SNYK_ENV';
+
 // These names must match the variables the Go CLI saves as SNYK_SYSTEM_* in snyk/cli
 // cliv2/internal/cliv2/cliv2.go ("preserve original proxy settings"). Add a variable there, add it here too.
 const PROXY_NAMES: ReadonlyArray<string> = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'];
@@ -82,7 +86,7 @@ export function cleanSnykEnv(
   if (options.restoreOpenSSLConf) {
     restoreFromSystemEnv(result, systemEnv, OPENSSL_CONF);
   }
-  if (options.removeSnykVars !== false) {
+  if (options.removeSnykVars !== false && systemEnv[KEEP_SNYK_ENV] !== '1') {
     for (const key of Object.keys(result)) {
       if (SNYK_VAR_PATTERN.test(key)) {
         delete result[key];
